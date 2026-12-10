@@ -2,7 +2,7 @@ name: 每日更新资讯
 
 on:
   schedule:
-    # UTC 23:10 = 北京时间 07:10，赶在 App 每日 08:10 同步前完成
+    # UTC 23:10 = 北京时间 07:10，赶在 App 每日 08:05 同步前完成
     - cron: "10 23 * * *"
   workflow_dispatch: {}   # 允许在 Actions 页手动点 Run 立即更新
 

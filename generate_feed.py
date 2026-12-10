@@ -5,8 +5,8 @@
 - 新闻：国际 6 条 + 国内 4 条 + 国内热点 4 条（百度热搜，讨论度高）
   + 亚太 4 条（韩联社中文 + 中新网国际中的亚太稿件，按影响程度加权）。
 - 游戏：手游沿用旧 feed.json 前 6 条；Steam 国区热销 6 条 + 近半年新品 4 条。
-- 短剧：无可靠公开接口（红果网页不返回榜单、DataEye/云合需登录），
-  沿用 feed.json 里的人工精选，需要更新时直接编辑 dramas 数组。
+- 短剧：抓红果热播榜（hongguoduanju.com），只保留近两个月上线的作品，取前 4 条；
+  抓取失败时沿用 feed.json 里已有的 dramas。
 - 任一源失败不影响整体；可用旧数据补齐，保证栏目不为空。
 """
 import calendar
@@ -34,6 +34,12 @@ NEED_INTL = 6
 NEED_CN = 4
 NEED_HOT = 4
 NEED_APAC = 4
+
+# 短剧：红果热播榜，只取近两个月上线的作品
+HONGGUO_RANK = "https://hongguoduanju.com/rank/hot-drama"
+HONGGUO_DETAIL = "https://hongguoduanju.com/detail?series_id={sid}"
+NEED_DRAMA = 4
+DRAMA_WINDOW_DAYS = 60
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " \
      "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
@@ -410,6 +416,67 @@ def build_games(old_games):
     return out
 
 
+def _strip_tags(s):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
+
+
+def _drama_publish_date(sid):
+    """从红果详情页读取上线日期（JSON-LD 的 datePublished）。"""
+    raw = fetch(HONGGUO_DETAIL.format(sid=sid))
+    if not raw:
+        return None
+    t = raw.decode("utf-8", "replace")
+    m = re.search(r'"datePublished":"(\d{4})-(\d{2})-(\d{2})"', t)
+    if not m:
+        return None
+    try:
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=CN_TZ)
+    except ValueError:
+        return None
+
+
+def fetch_hongguo_dramas():
+    """抓红果热播榜，只保留近两个月上线，返回前 4 条；失败返回空列表。"""
+    raw = fetch(HONGGUO_RANK)
+    if not raw:
+        print("[drama] 红果热播榜抓取失败")
+        return []
+    t = raw.decode("utf-8", "replace")
+    blocks = re.split(r'(?=<h2 id="rank-title-)', t)[1:]
+    cands = []
+    for blk in blocks:
+        m = re.match(r'<h2 id="rank-title-(\d+)"[^>]*>(.*?)</h2>', blk, re.S)
+        if not m:
+            continue
+        name = _strip_tags(m.group(2))
+        if not name or len(name) > 40:
+            continue
+        heat = re.search(r">([\d.]+[万亿]?)热度<", blk)
+        score = re.search(r">([\d.]+)分<", blk)
+        desc = re.search(r'class="pc-description-[^"]*"[^>]*>(.*?)</p>', blk, re.S)
+        cands.append({
+            "sid": m.group(1),
+            "name": name,
+            "heat": heat.group(1) + "热度" if heat else "",
+            "score": score.group(1) + "分" if score else "",
+            "desc": _strip_tags(desc.group(1)) if desc else "",
+        })
+    cutoff = NOW - timedelta(days=DRAMA_WINDOW_DAYS)
+    out = []
+    for it in cands[:12]:
+        if len(out) >= NEED_DRAMA:
+            break
+        published = _drama_publish_date(it["sid"])
+        if published is not None and published < cutoff:
+            continue
+        hot = " · ".join(x for x in (it["heat"], it["score"]) if x) or "红果热播"
+        intro = it["desc"][:160] if it["desc"] else "红果近期热播短剧。"
+        out.append({"id": "hg" + it["sid"], "name": it["name"], "intro": intro, "hot": hot})
+        time.sleep(0.3)
+    print(f"[drama] 红果榜 {len(cands)} 条，近 {DRAMA_WINDOW_DAYS} 天取 {len(out)} 条")
+    return out
+
+
 def main():
     old = load_old()
     old_news = old.get("news", []) if isinstance(old.get("news"), list) else []
@@ -429,11 +496,16 @@ def main():
     old_games = old.get("games", []) if isinstance(old.get("games"), list) else []
     games = build_games(old_games)
 
+    dramas = fetch_hongguo_dramas()
+    if not dramas:
+        old_dramas = old.get("dramas", [])
+        dramas = old_dramas if isinstance(old_dramas, list) else []
+        print("[warn] 短剧抓取为空，沿用旧数据")
+
     feed = {
         "updatedAt": NOW.strftime("%Y-%m-%d"),
         "news": news,
-        # 短剧无稳定公开接口，保持人工精选
-        "dramas": old.get("dramas", []),
+        "dramas": dramas,
         "games": games,
     }
 
