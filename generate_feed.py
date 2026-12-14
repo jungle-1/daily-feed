@@ -29,7 +29,7 @@ NOW = datetime.now(CN_TZ)
 CUTOFF = NOW - timedelta(days=14)
 
 TIMEOUT = 25
-MAX_SUMMARY = 140
+MAX_SUMMARY = 300
 NEED_INTL = 6
 NEED_CN = 4
 NEED_HOT = 4
@@ -91,10 +91,20 @@ TAG_RE = re.compile(r"<[^>]+>")
 SPACE_RE = re.compile(r"\s+")
 
 
-def clean(text, limit):
+def clean(text, limit=MAX_SUMMARY):
+    """清理 HTML；超长时优先在完整句子的标点处收尾，避免硬截半句话。"""
     text = html.unescape(TAG_RE.sub("", text or ""))
     text = SPACE_RE.sub(" ", text).strip()
-    return text[:limit]
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sentence = max(cut.rfind(mark) for mark in "。！？!?；;")
+    if sentence >= 80:
+        return cut[:sentence + 1]
+    clause = max(cut.rfind(mark) for mark in "，,、：: ")
+    if clause >= 160:
+        return cut[:clause].rstrip() + "…"
+    return cut[:limit - 1].rstrip() + "…"
 
 
 def entry_time(entry):
@@ -331,7 +341,7 @@ def build_steam():
         rel = parse_release(d) if d else None
         if not rel or rel < half_year_ago:
             continue
-        desc = clean(d.get("short_description", ""), 100)
+        desc = clean(d.get("short_description", ""), MAX_SUMMARY)
         text = f"{rel.strftime('%Y-%m-%d')} 发行 · 近半年新品。{desc}" if desc \
             else f"{rel.strftime('%Y-%m-%d')} 发行 · 近半年新品。"
         news.append({"name": name, "desc": text})
@@ -349,7 +359,7 @@ def build_steam():
             continue
         d = detail(appid)
         rel = parse_release(d) if d else None
-        desc = clean((d or {}).get("short_description", ""), 100)
+        desc = clean((d or {}).get("short_description", ""), MAX_SUMMARY)
         if desc:
             text = f"Steam 国区热销第 {rank} 位。{desc}"
         elif rel:
@@ -470,7 +480,7 @@ def fetch_hongguo_dramas():
         if published is not None and published < cutoff:
             continue
         hot = " · ".join(x for x in (it["heat"], it["score"]) if x) or "红果热播"
-        intro = it["desc"][:160] if it["desc"] else "红果近期热播短剧。"
+        intro = clean(it["desc"], MAX_SUMMARY) if it["desc"] else "红果近期热播短剧。"
         out.append({"id": "hg" + it["sid"], "name": it["name"], "intro": intro, "hot": hot})
         time.sleep(0.3)
     print(f"[drama] 红果榜 {len(cands)} 条，近 {DRAMA_WINDOW_DAYS} 天取 {len(out)} 条")
